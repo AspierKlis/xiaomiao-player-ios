@@ -3862,6 +3862,7 @@ class _PlayerPageState extends State<PlayerPage>
                     onZoomStart: _onZoomStart,
                     onZoomUpdate: _onZoomUpdate,
                     onZoomEnd: _onZoomEnd,
+                    onEdgeSwipeBack: _exitPlayer,
                     child: const SizedBox.expand(),
                   ),
                 ),

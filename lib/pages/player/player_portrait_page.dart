@@ -2482,6 +2482,7 @@ class _PlayerPortraitPageState extends State<PlayerPortraitPage>
                     onZoomStart: _onZoomStart,
                     onZoomUpdate: _onZoomUpdate,
                     onZoomEnd: _onZoomEnd,
+                    onEdgeSwipeBack: _backExit,
                     child: const SizedBox.expand(),
                   ),
                 ),

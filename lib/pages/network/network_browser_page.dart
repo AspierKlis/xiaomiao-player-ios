@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:moumou/l10n/app_localizations.dart';
 import 'package:moumou/l10n/error_texts.dart';
@@ -72,6 +74,7 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
 
   bool _searching = false;
   final TextEditingController _searchController = TextEditingController();
+  Offset? _edgeSwipeStart;
   String _query = '';
 
   /// 加载会话号：快速连点进目录 / 点返回时，旧请求的响应回来不能再覆盖新列表
@@ -380,18 +383,40 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
 
   @override
   Widget build(BuildContext context) {
+    final canPopNative = Platform.isIOS && _stack.length <= 1;
+    Widget scaffold = Scaffold(
+      appBar: _buildAppBar(),
+      body: _buildBody(),
+    );
+    if (Platform.isIOS && _stack.length > 1) {
+      scaffold = Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (e) {
+          _edgeSwipeStart = e.position.dx <= 32.0 ? e.position : null;
+        },
+        onPointerUp: (e) {
+          final start = _edgeSwipeStart;
+          _edgeSwipeStart = null;
+          if (start == null) return;
+          final dx = e.position.dx - start.dx;
+          final dy = (e.position.dy - start.dy).abs();
+          if (dx > 60.0 && dy < 48.0) {
+            _popLevel();
+          }
+        },
+        onPointerCancel: (_) => _edgeSwipeStart = null,
+        child: scaffold,
+      );
+    }
     return PopScope(
       // 拦截系统返回键/手势，与左上角返回一致：逐级回上一级目录，
-      // 到根（_stack 只剩一层）时才真正退出本页。
-      canPop: false,
+      // 到根（_stack 只剩一层）时在 iOS 上放行原生侧滑返回。
+      canPop: canPopNative,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
         _popLevel();
       },
-      child: Scaffold(
-        appBar: _buildAppBar(),
-        body: _buildBody(),
-      ),
+      child: scaffold,
     );
   }
 

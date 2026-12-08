@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 @objc class AppDelegate: FlutterAppDelegate, UIDocumentPickerDelegate {
   private var pendingPickerResult: FlutterResult?
   private var pendingPickerDirName: String = "imported"
+  private var savedSystemBrightness: CGFloat?
   private let networkMonitor = NWPathMonitor()
   private var currentNetworkType: String = "wifi"
   private lazy var volumeView: MPVolumeView = {
@@ -85,9 +86,18 @@ import UniformTypeIdentifiers
 
     case "setWindowBrightness":
       if let value = args["brightness"] as? Double {
-        let clamped = max(0.01, min(1.0, CGFloat(value)))
         DispatchQueue.main.async {
-          UIScreen.main.brightness = clamped
+          if value < 0 {
+            if let original = self.savedSystemBrightness {
+              UIScreen.main.brightness = original
+              self.savedSystemBrightness = nil
+            }
+          } else {
+            if self.savedSystemBrightness == nil {
+              self.savedSystemBrightness = UIScreen.main.brightness
+            }
+            UIScreen.main.brightness = max(0.01, min(1.0, CGFloat(value)))
+          }
         }
       }
       result(nil)
