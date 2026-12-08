@@ -44,12 +44,13 @@ jobs:
 
       - name: Build iOS Release (No Codesign)
         run: |
-          flutter build ios --release --no-codesign
+          flutter build ios --config-only --release --no-codesign
+          xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -sdk iphoneos -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM=""
 
       - name: Package Unsigned IPA
         run: |
           mkdir -p build/ipa/Payload
-          cp -r build/ios/iphoneos/Runner.app build/ipa/Payload/Runner.app
+          cp -r build/derived/Build/Products/Release-iphoneos/Runner.app build/ipa/Payload/Runner.app
           cd build/ipa
           zip -r ../xiaomiao-player-ios-unsigned.ipa Payload
 
