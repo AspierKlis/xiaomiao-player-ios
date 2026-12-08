@@ -22,6 +22,8 @@ import 'package:moumou/utils/retry_policy.dart';
 import 'package:moumou/utils/webdav_xml.dart';
 
 class WebDavClient implements NetworkClient {
+  static String? lastDiagnostic;
+
   final NetworkConnection connection;
 
   WebDavClient(this.connection);
@@ -129,17 +131,25 @@ class WebDavClient implements NetworkClient {
   @override
   Future<Stream<List<int>>> openStream(String path, {int offset = 0}) async {
     final client = _client ??= http.Client();
-    final request = http.Request('GET', _uri(NetworkPath.from(path).value));
+    final targetUri = _uri(NetworkPath.from(path).value);
+    final request = http.Request('GET', targetUri);
     request.headers['Authorization'] = _authHeader();
     if (offset > 0) request.headers['Range'] = 'bytes=$offset-';
 
-    final response = await client
-        .send(request)
-        .timeout(NetworkTimeoutTier.api.timeout);
+    final http.StreamedResponse response;
+    try {
+      response = await client
+          .send(request)
+          .timeout(NetworkTimeoutTier.api.timeout);
+    } catch (e) {
+      lastDiagnostic = 'GET $targetUri (offset=$offset) -> $e';
+      rethrow;
+    }
     if (offset > 0) {
       if (response.statusCode != 206) {
         await _discard(response);
         final status = '${response.statusCode}';
+        lastDiagnostic = 'GET $targetUri (offset=$offset) -> HTTP $status';
         if (response.statusCode == 200) {
           throw const NetworkClientException(
             NetworkErrorCode.webdavRangeIgnored,
@@ -156,6 +166,8 @@ class WebDavClient implements NetworkClient {
           ?.group(1);
       if (start == null || int.parse(start) != offset) {
         await _discard(response);
+        lastDiagnostic =
+            'GET $targetUri (offset=$offset) -> bad Content-Range: $contentRange';
         throw const NetworkClientException(
           NetworkErrorCode.webdavRangeStartMismatch,
         );
@@ -163,6 +175,7 @@ class WebDavClient implements NetworkClient {
     } else if (response.statusCode < 200 || response.statusCode >= 300) {
       await _discard(response);
       final status = '${response.statusCode}';
+      lastDiagnostic = 'GET $targetUri -> HTTP $status';
       if (response.statusCode == 401) {
         throw NetworkClientException(
           NetworkErrorCode.webdavDownloadFailedAuth,

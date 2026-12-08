@@ -17,6 +17,7 @@ import 'package:moumou/models/danmaku_entry.dart';
 import 'package:moumou/models/dandan_models.dart';
 import 'package:moumou/models/video_file.dart';
 import 'package:moumou/models/subtitle_font_injection.dart';
+import 'package:moumou/services/network/network_streaming_proxy.dart';
 import 'package:moumou/pages/player/audio_player_page.dart';
 import 'package:moumou/pages/player/player_metrics.dart';
 import 'package:moumou/pages/player/player_portrait_page.dart';
@@ -733,7 +734,13 @@ class _PlayerPageState extends State<PlayerPage>
         // 一句看得懂的提示；这里不再弹裸的 mpv 报错（同一件事提示两次且看不懂）
         if (isAudioFilterFailureLog('', text)) return;
         if (!mounted) return;
-        final brief = text.length > 120 ? '${text.substring(0, 120)}…' : text;
+        final upstream = text.contains('127.0.0.1')
+            ? NetworkStreamingProxy.instance.lastUpstreamError
+            : null;
+        final full = (upstream != null && upstream.isNotEmpty)
+            ? '$text | $upstream'
+            : text;
+        final brief = full.length > 220 ? '${full.substring(0, 220)}…' : full;
         _toast(AppLocalizations.of(context).playerPlaybackFailed(brief));
       }),
     );

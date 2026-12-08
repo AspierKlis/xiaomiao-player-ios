@@ -15,9 +15,12 @@ import 'package:flutter/foundation.dart';
 import 'package:moumou/models/network_connection.dart';
 import 'package:moumou/services/network/network_client.dart';
 import 'package:moumou/services/network/network_client_factory.dart';
+import 'package:moumou/services/network/network_streaming_proxy.dart';
+import 'package:moumou/services/network/webdav_client.dart';
 import 'package:moumou/utils/http_byte_range.dart';
 import 'package:moumou/utils/network_mime_types.dart';
 import 'package:moumou/utils/network_path.dart';
+import 'package:path_provider/path_provider.dart';
 
 class NetworkStreamingProxy {
   /// 默认用真实工厂；测试可注入假客户端。
@@ -27,6 +30,8 @@ class NetworkStreamingProxy {
       : clientFactory = clientFactory ?? createNetworkClient;
 
   static final NetworkStreamingProxy instance = NetworkStreamingProxy();
+
+  String? lastUpstreamError;
 
   HttpServer? _server;
 
@@ -50,6 +55,8 @@ class NetworkStreamingProxy {
     String mimeType = 'video/mp4',
   }) async {
     final server = await _ensureServer();
+    lastUpstreamError = null;
+    WebDavClient.lastDiagnostic = null;
     final path = NetworkPath.from(filePath);
     final token = _generateToken();
     _entries[token] = _StreamEntry(
@@ -342,9 +349,27 @@ class NetworkStreamingProxy {
       final client = await _connectedClient(entry);
       return await client.openStream(path.value, offset: offset);
     } catch (e) {
-      debugPrint('[NetProxy] openStream 失败: $e');
+      final detail = WebDavClient.lastDiagnostic ?? '$e';
+      lastUpstreamError = detail;
+      _appendDiagnosticLog(
+        '[openStream] path=${path.value} offset=$offset err=$detail',
+      );
+      debugPrint('[NetProxy] openStream 失败: $detail');
       return null;
     }
+  }
+
+  static void _appendDiagnosticLog(String line) {
+    unawaited(() async {
+      try {
+        final dir = await getApplicationDocumentsDirectory();
+        final file = File('${dir.path}/net_proxy_debug.log');
+        await file.writeAsString(
+          '${DateTime.now().toIso8601String()} $line\n',
+          mode: FileMode.append,
+        );
+      } catch (_) {}
+    }());
   }
 
   /// 丢弃当前远端连接（下次请求会重新建连）。
