@@ -1,0 +1,689 @@
+diff --git a/lib/main.dart b/lib/main.dart
+index 434e077..8e3af93 100644
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -1,4 +1,5 @@
+ import 'dart:async';
++import 'dart:io';
+ 
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+@@ -7,7 +8,9 @@ import 'package:media_kit/media_kit.dart';
+ import 'package:moumou/l10n/app_localizations.dart';
+ import 'package:moumou/models/danmaku_font_mode.dart';
+ import 'package:moumou/pages/home/home_page.dart';
++import 'package:moumou/pages/network/network_storage_page.dart';
+ import 'package:moumou/pages/player/player_page.dart';
++import 'package:moumou/pages/settings/playback_history_page.dart';
+ import 'package:moumou/pages/settings/settings_page.dart';
+ import 'package:moumou/services/app_font_settings.dart';
+ import 'package:moumou/services/app_locale_settings.dart';
+@@ -291,6 +294,7 @@ class _MoumouAppState extends State<MoumouApp> {
+   }
+ 
+   Future<void> _autoCheckUpdate() async {
++    if (Platform.isIOS) return;
+     final settings = UpdateSettings.instance;
+     if (!settings.autoUpdateEnabled) return;
+     try {
+@@ -479,6 +483,27 @@ class _MoumouAppState extends State<MoumouApp> {
+           home: Builder(
+             builder: (context) {
+               final l10n = AppLocalizations.of(context);
++              if (Platform.isIOS) {
++                return MainScaffold(
++                  items: [
++                    CapsuleNavItem(
++                      icon: Icons.cloud_outlined,
++                      label: 'WebDAV',
++                      page: NetworkStoragePage(viewSettings: _viewSettings),
++                    ),
++                    CapsuleNavItem(
++                      icon: Icons.history,
++                      label: l10n.settingsPlaybackHistory,
++                      page: const PlaybackHistoryPage(),
++                    ),
++                    CapsuleNavItem(
++                      icon: Icons.account_circle_outlined,
++                      label: l10n.navMine,
++                      page: SettingsPage(controller: _themeController),
++                    ),
++                  ],
++                );
++              }
+               return MainScaffold(
+                 items: [
+                   CapsuleNavItem(
+diff --git a/lib/models/playback_history_entry.dart b/lib/models/playback_history_entry.dart
+index cec6a67..4c97904 100644
+--- a/lib/models/playback_history_entry.dart
++++ b/lib/models/playback_history_entry.dart
+@@ -20,12 +20,23 @@ class PlaybackHistoryEntry {
+   /// 媒体时长（毫秒，未知为 0；退出播放时回填，供历史列表显示时长/进度条）
+   final int durationMs;
+ 
++  /// 网络存储来源（WebDAV/SMB/FTP 历史可重放用；本地/普通链接为 null）
++  final int? networkConnectionId;
++  final String? networkRemotePath;
++
++  bool get isNetwork =>
++      networkConnectionId != null &&
++      networkRemotePath != null &&
++      networkRemotePath!.isNotEmpty;
++
+   const PlaybackHistoryEntry({
+     required this.path,
+     required this.title,
+     required this.isUrl,
+     required this.playedAtMs,
+     this.durationMs = 0,
++    this.networkConnectionId,
++    this.networkRemotePath,
+   });
+ 
+   PlaybackHistoryEntry copyWith({
+@@ -34,6 +45,8 @@ class PlaybackHistoryEntry {
+     bool? isUrl,
+     int? playedAtMs,
+     int? durationMs,
++    int? networkConnectionId,
++    String? networkRemotePath,
+   }) =>
+       PlaybackHistoryEntry(
+         path: path ?? this.path,
+@@ -41,6 +54,8 @@ class PlaybackHistoryEntry {
+         isUrl: isUrl ?? this.isUrl,
+         playedAtMs: playedAtMs ?? this.playedAtMs,
+         durationMs: durationMs ?? this.durationMs,
++        networkConnectionId: networkConnectionId ?? this.networkConnectionId,
++        networkRemotePath: networkRemotePath ?? this.networkRemotePath,
+       );
+ 
+   Map<String, dynamic> toJson() => {
+@@ -49,6 +64,9 @@ class PlaybackHistoryEntry {
+         'isUrl': isUrl,
+         'playedAtMs': playedAtMs,
+         'durationMs': durationMs,
++        if (networkConnectionId != null)
++          'networkConnectionId': networkConnectionId,
++        if (networkRemotePath != null) 'networkRemotePath': networkRemotePath,
+       };
+ 
+   /// 防御性解码：字段缺失/类型异常返回 null（损坏条目直接丢弃）
+@@ -59,12 +77,17 @@ class PlaybackHistoryEntry {
+     final playedAt = json['playedAtMs'];
+     if (path is! String || path.isEmpty || title is! String) return null;
+     final duration = json['durationMs'];
++    final connId = json['networkConnectionId'];
++    final remotePath = json['networkRemotePath'];
+     return PlaybackHistoryEntry(
+       path: path,
+       title: title,
+       isUrl: json['isUrl'] is bool ? json['isUrl'] as bool : false,
+       playedAtMs: playedAt is num ? playedAt.toInt() : 0,
+       durationMs: duration is num ? duration.toInt() : 0,
++      networkConnectionId: connId is num ? connId.toInt() : null,
++      networkRemotePath:
++          remotePath is String && remotePath.isNotEmpty ? remotePath : null,
+     );
+   }
+ }
+diff --git a/lib/pages/network/network_browser_page.dart b/lib/pages/network/network_browser_page.dart
+index 4fa9217..e8489b6 100644
+--- a/lib/pages/network/network_browser_page.dart
++++ b/lib/pages/network/network_browser_page.dart
+@@ -522,6 +522,7 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
+               // 这时不请求该字段，卡片也就不会显出一个假的时长。
+               fields: {
+                 VideoField.date,
++                VideoField.progress,
+                 if (file.durationMs > 0) VideoField.duration,
+                 if (_viewSettings.videoFields.contains(VideoField.fullName))
+                   VideoField.fullName,
+diff --git a/lib/pages/player/player_page.dart b/lib/pages/player/player_page.dart
+index 8e3425b..21114b6 100644
+--- a/lib/pages/player/player_page.dart
++++ b/lib/pages/player/player_page.dart
+@@ -1,4 +1,5 @@
+ import 'dart:async';
++import 'dart:io';
+ 
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+@@ -74,6 +75,7 @@ import 'package:moumou/services/fast_thumbnails.dart';
+ import 'package:moumou/services/intro_outro_settings.dart';
+ import 'package:moumou/services/intro_outro_tracker.dart';
+ import 'package:moumou/services/network/network_connection_settings.dart';
++import 'package:moumou/services/network/network_cover_service.dart';
+ import 'package:moumou/services/network/network_playlist_source.dart';
+ import 'package:moumou/services/network/network_repository.dart';
+ import 'package:moumou/services/playback_progress_service.dart';
+@@ -95,6 +97,7 @@ import 'package:moumou/utils/network_playlist.dart';
+ import 'package:moumou/utils/network_sort.dart';
+ import 'package:moumou/utils/pip_aspect.dart';
+ import 'package:moumou/utils/playback_completion.dart';
++import 'package:moumou/utils/decode_policy.dart';
+ import 'package:moumou/utils/playback_history.dart';
+ import 'package:moumou/utils/playback_restore.dart';
+ import 'package:moumou/utils/player_controls_visibility.dart';
+@@ -456,6 +459,54 @@ class _PlayerPageState extends State<PlayerPage>
+   /// 不能当身份），本地播放与媒体路径一致。见 [playlistKeyOf]。
+   String get _playlistKey => playlistKeyOf(_path, _networkSource);
+ 
++  /// 历史记录与播放进度使用的稳定键：网络存储按 `net://<connId>|<remotePath>`，
++  /// 避免回环代理 URL 退出即失效导致进度和历史丢掉。
++  String get _stateKey {
++    final ns = _networkSource;
++    if (ns != null &&
++        ns.connectionId != null &&
++        ns.remotePath != null &&
++        ns.remotePath!.isNotEmpty) {
++      return networkHistoryKey(ns.connectionId!, ns.remotePath!);
++    }
++    return _path;
++  }
++
++  /// 对无内嵌附件封面的 MKV 等网络视频，开播 2 秒后截一帧写入封面缓存。
++  void _scheduleNetworkCoverCapture() {
++    final ns = _networkSource;
++    if (ns == null || ns.connectionId == null || ns.remotePath == null) return;
++    final connId = ns.connectionId!;
++    final remotePath = ns.remotePath!;
++    if (NetworkCoverService.instance.cachedPathSync(connId, remotePath) !=
++        null) {
++      return;
++    }
++    Future<void>.delayed(const Duration(seconds: 2), () async {
++      if (_disposed || !mounted) return;
++      final cur = _networkSource;
++      if (cur == null ||
++          cur.connectionId != connId ||
++          cur.remotePath != remotePath) {
++        return;
++      }
++      if (NetworkCoverService.instance.cachedPathSync(connId, remotePath) !=
++          null) {
++        return;
++      }
++      try {
++        final bytes = await _player.screenshot(format: 'image/jpeg');
++        if (bytes != null && bytes.length > 256) {
++          await NetworkCoverService.instance.saveScreenshotCover(
++            connId,
++            remotePath,
++            bytes,
++          );
++        }
++      } catch (_) {}
++    });
++  }
++
+   /// 本页自己注册的网络回流地址（网络列表切集时注册的那条），退出时释放。
+   /// 入口（网络浏览页）注册的首条流不在这里——那条由浏览页自己释放。
+   String? _ownNetworkUrl;
+@@ -617,8 +668,8 @@ class _PlayerPageState extends State<PlayerPage>
+     _player = Player(
+       configuration: PlayerConfiguration(
+         libass: true,
+-        libassAndroidFontsDir: fontInjection.fontsDir,
+-        libassAndroidFontName: fontInjection.fontName,
++        libassAndroidFontsDir: Platform.isIOS ? null : fontInjection.fontsDir,
++        libassAndroidFontName: Platform.isIOS ? null : fontInjection.fontName,
+         // 协议白名单与 open 前重建的 demuxer-lavf-o 用同一份常量
+         // （见 utils/mpv_tuning.dart：不能靠读回来合并，方括号会丢）。
+         protocolWhitelist: kPlaybackProtocolWhitelist,
+@@ -630,9 +681,11 @@ class _PlayerPageState extends State<PlayerPage>
+     _controller = VideoController(
+       _player,
+       configuration: VideoControllerConfiguration(
+-        vo: decodeSettings.gpuNext ? 'gpu-next' : 'gpu',
++        vo: Platform.isIOS ? null : (decodeSettings.gpuNext ? 'gpu-next' : 'gpu'),
+         enableHardwareAcceleration: decodeMode != DecodeMode.sw,
+-        hwdec: decodeMode.hwdec,
++        hwdec: Platform.isIOS
++            ? preferredDecodeChain(decodeMode, usesVulkan: false)
++            : decodeMode.hwdec,
+       ),
+     );
+     // 章节跟踪器：绑定同一播放器（mpv chapter-list 子属性读取）
+@@ -887,7 +940,8 @@ class _PlayerPageState extends State<PlayerPage>
+     recordPlaybackHistory(
+       path,
+       title,
+-      durationMs: _playlistDurationMsFor(path),
++      durationMs: _playlistDurationMsFor(_playlistKey),
++      networkSource: _networkSource,
+     );
+   }
+ 
+@@ -927,12 +981,13 @@ class _PlayerPageState extends State<PlayerPage>
+     // mpv 缓存/网络调参：open 前写入（本地/在线两档，§4.26）
+     await _applyPlaybackTuning(_path);
+     if (_disposed || !mounted) return;
+-    final start = _resumeStartFor(_path);
++    final start = _resumeStartFor(_stateKey);
+     // 从头播（无进度 / 已看完 / 进度过少）＝ 用户重新看这个视频：解除「已看完」
+     // 粘性，让这次重看中途退出也能记录进度（B3，见 markCompleted/releaseCompleted）
+     if (start == null) {
+-      PlaybackProgressService.instance.releaseCompleted(_path);
++      PlaybackProgressService.instance.releaseCompleted(_stateKey);
+     }
++    _scheduleNetworkCoverCapture();
+     // 片头片尾：新媒体重置跟踪状态（open 期间位置事件不评估）
+     _introOutroTracker.reset();
+     // 恢复时先盖住视频：暂停加载 + seek 期间用户看不到 0 时刻海报
+@@ -2223,6 +2278,8 @@ class _PlayerPageState extends State<PlayerPage>
+       _chapterTracker.clear();
+       // AB 循环：上一集的 A/B 两点作废（mpv 的 ab-loop 属性会跨文件保留）
+       await _session.resetAbLoopForNewMedia();
++      // 先用旧媒体的 _networkSource / _stateKey 保存旧进度，再切换来源标记
++      await _saveProgress(forcePersist: true);
+       // 字幕功能：清空旧媒体轨道（切集后重新加载）
+       _subtitleController.clear();
+       // 来源标记随新媒体一起换：本地切集为 null（防串到本地视频），
+@@ -2237,16 +2294,25 @@ class _PlayerPageState extends State<PlayerPage>
+       if (mounted) {
+         setState(() => _resumeVisible = false);
+       }
+-      await _saveProgress(forcePersist: true);
+       // mpv 缓存/网络调参：切集同样在 open 前重写（本地↔在线来源可能切换）
+       await _applyPlaybackTuning(path);
++      final newStateKey = (networkSource != null &&
++              networkSource.connectionId != null &&
++              networkSource.remotePath != null &&
++              networkSource.remotePath!.isNotEmpty)
++          ? networkHistoryKey(
++              networkSource.connectionId!,
++              networkSource.remotePath!,
++            )
++          : path;
+       // 新视频的保存进度：open 时恢复（阈值过滤见 [_resumeStartFor]，
+       // 防「已看完」定位到结尾触发 EOF 连播）
+-      final savedForNew = _resumeStartFor(path);
++      final savedForNew = _resumeStartFor(newStateKey);
+       // 新集从头播 = 用户重新看它：解除「已看完」粘性（B3）
+       if (savedForNew == null) {
+-        PlaybackProgressService.instance.releaseCompleted(path);
++        PlaybackProgressService.instance.releaseCompleted(newStateKey);
+       }
++      _scheduleNetworkCoverCapture();
+       // 恢复时先盖住视频（暂停加载 + seek 都在封层下）
+       if (savedForNew != null && mounted) setState(() => _restoring = true);
+       final restored = await openAndRestore(
+@@ -3498,10 +3564,10 @@ class _PlayerPageState extends State<PlayerPage>
+   void _markCompleted() {
+     final mark = completedMarkDuration(
+       _duration,
+-      listDurationMs: _listDurationMsFor(_path),
++      listDurationMs: _listDurationMsFor(_playlistKey),
+     );
+     if (mark <= Duration.zero) return;
+-    PlaybackProgressService.instance.markCompleted(_path, mark);
++    PlaybackProgressService.instance.markCompleted(_stateKey, mark);
+   }
+ 
+   /// 播放列表里该视频登记的时长（毫秒；0 = 未知/不在列表内）
+@@ -3583,16 +3649,17 @@ class _PlayerPageState extends State<PlayerPage>
+   /// 能恢复——修复用户反馈「重启后恢复不了」的另一半根因：节流导致
+   /// 磁盘上可能没有最新进度）。
+   Future<void> _saveProgress({bool forcePersist = false}) async {
++    final key = _stateKey;
+     // 播放历史：时长回填（条目存在且时长已就绪时一次生效；
+-    // 记录时未知的时长——如在线直链——在此补全，供历史列表显示时长/进度条）
+-    backfillPlaybackHistoryDuration(_path, _duration);
++    // 记录时未知的时长——如在线直链/WebDAV——在此补全，供历史列表显示时长/进度条）
++    backfillPlaybackHistoryDuration(key, _duration);
+     if (_position.inMilliseconds > 0 &&
+         _duration.inMilliseconds > 0 &&
+         _position < _duration) {
+       // 「已看完」保护由 [PlaybackProgressService.save] 内部一次性完成
+       //（EOF 的 markCompleted 刚写的 100% 不得被本次 ~99% 覆盖，B3）
+       await PlaybackProgressService.instance.save(
+-        _path,
++        key,
+         _position,
+         forcePersist: forcePersist,
+       );
+diff --git a/lib/pages/settings/playback_history_page.dart b/lib/pages/settings/playback_history_page.dart
+index 1dacf1b..9ba63f4 100644
+--- a/lib/pages/settings/playback_history_page.dart
++++ b/lib/pages/settings/playback_history_page.dart
+@@ -3,10 +3,13 @@ import 'package:moumou/l10n/app_localizations.dart';
+ import 'package:moumou/models/playback_history_entry.dart';
+ import 'package:moumou/models/video_file.dart';
+ import 'package:moumou/pages/player/player_page.dart';
++import 'package:moumou/services/network/network_connection_settings.dart';
++import 'package:moumou/services/network/network_repository.dart';
+ import 'package:moumou/services/playback_history_service.dart';
+ import 'package:moumou/services/playback_progress_service.dart';
+ import 'package:moumou/services/view_settings.dart';
+ import 'package:moumou/utils/app_dialog.dart';
++import 'package:moumou/utils/network_mime_types.dart';
+ import 'package:moumou/widgets/app_frame.dart';
+ import 'package:moumou/widgets/settings_ui.dart';
+ import 'package:moumou/widgets/video_card.dart';
+@@ -40,6 +43,50 @@ class _PlaybackHistoryPageState extends State<PlaybackHistoryPage> {
+   }
+ 
+   Future<void> _playEntry(PlaybackHistoryEntry entry) async {
++    if (entry.isNetwork) {
++      await NetworkConnectionSettings.instance.ensureLoaded();
++      final conn = NetworkConnectionSettings.instance.byId(
++        entry.networkConnectionId!,
++      );
++      if (conn == null) {
++        if (mounted) {
++          ScaffoldMessenger.of(context).showSnackBar(
++            const SnackBar(content: Text('对应的网络存储服务器已删除，请重新添加后再播')),
++          );
++        }
++        return;
++      }
++      final remotePath = entry.networkRemotePath!;
++      final url = await NetworkRepository.instance.playbackUrl(
++        conn,
++        remotePath,
++        mimeType: networkMimeTypeForFileName(entry.title) ?? 'video/mp4',
++      );
++      if (!mounted) {
++        await NetworkRepository.instance.releasePlayback(url);
++        return;
++      }
++      final netVideo = VideoFile(
++        path: remotePath,
++        name: entry.title,
++        durationMs: entry.durationMs,
++        source: VideoSource.network,
++        remotePath: remotePath,
++        connectionId: conn.id,
++      );
++      await Navigator.of(context).push(
++        playerPageRoute(
++          PlayerPage(
++            path: url,
++            title: entry.title,
++            networkSource: netVideo,
++          ),
++        ),
++      );
++      await NetworkRepository.instance.releasePlayback(url);
++      if (mounted) setState(() {});
++      return;
++    }
+     await Navigator.of(
+       context,
+     ).push(playerPageRoute(PlayerPage(path: entry.path, title: entry.title)));
+@@ -211,8 +258,12 @@ class _PlaybackHistoryPageState extends State<PlaybackHistoryPage> {
+               path: entry.path,
+               name: entry.title,
+               durationMs: entry.durationMs,
+-              // 在线直链复用 network 来源语义：跳过本地缩略图/元数据解析
+-              source: entry.isUrl ? VideoSource.network : VideoSource.local,
++              // 在线直链/WebDAV 复用 network 来源语义；带 connectionId/remotePath 时自动显示内嵌封面与进度
++              source: (entry.isUrl || entry.isNetwork)
++                  ? VideoSource.network
++                  : VideoSource.local,
++              connectionId: entry.networkConnectionId,
++              remotePath: entry.networkRemotePath,
+             ),
+             fields: _fields,
+             onTap: () => _playEntry(entry),
+diff --git a/lib/services/device_services.dart b/lib/services/device_services.dart
+index 69d3537..1f7f460 100644
+--- a/lib/services/device_services.dart
++++ b/lib/services/device_services.dart
+@@ -909,6 +909,19 @@ class DeviceServices {
+       // 重启失败静默（调用方已弹确认框）
+     }
+   }
++
++  /// iOS 原生提取远程视频内嵌封面（AVURLAsset HTTP Range 只读文件头，无图则抓帧）
++  static Future<bool> extractRemoteCover(String url, String outputPath) async {
++    try {
++      return await _channel.invokeMethod<bool>('extractRemoteCover', {
++            'url': url,
++            'outputPath': outputPath,
++          }) ??
++          false;
++    } catch (_) {
++      return false;
++    }
++  }
+ }
+ 
+ /// 已导入的自定义字体条目（字幕字体选择列表用，工作.md 第 1 点）。
+diff --git a/lib/services/playback_history_service.dart b/lib/services/playback_history_service.dart
+index 00a6598..57c1844 100644
+--- a/lib/services/playback_history_service.dart
++++ b/lib/services/playback_history_service.dart
+@@ -111,6 +111,8 @@ class PlaybackHistoryService extends ChangeNotifier {
+     String title, {
+     required bool isUrl,
+     int durationMs = 0,
++    int? networkConnectionId,
++    String? networkRemotePath,
+   }) async {
+     await ensureLoaded();
+     if (!_enabled || path.isEmpty) return;
+@@ -125,6 +127,8 @@ class PlaybackHistoryService extends ChangeNotifier {
+         isUrl: isUrl,
+         playedAtMs: now,
+         durationMs: keptDuration,
++        networkConnectionId: networkConnectionId ?? old?.networkConnectionId,
++        networkRemotePath: networkRemotePath ?? old?.networkRemotePath,
+       ),
+       for (final e in _entries)
+         if (e.path != path) e,
+diff --git a/lib/services/player_renderer_settings.dart b/lib/services/player_renderer_settings.dart
+index 50c4b01..25a86a8 100644
+--- a/lib/services/player_renderer_settings.dart
++++ b/lib/services/player_renderer_settings.dart
+@@ -50,6 +50,8 @@
+ /// 晚于 controller 创建、早于 vo 建立，因此能生效）。
+ library;
+ 
++import 'dart:io';
++
+ import 'package:flutter/foundation.dart';
+ import 'package:media_kit/media_kit.dart';
+ 
+@@ -82,7 +84,7 @@ Future<void> applyPreOpenPlayerProperties(
+     // GPU 渲染后端：gpu-next + Vulkan 时，解开 pub 版硬写的 OpenGL ES 约束，
+     // 并改成「Vulkan 优先、失败回落 OpenGL」的有序偏好（对齐 Kazumi fork）。
+     // 必须在视频输出上下文创建**之前**写入——建好之后再改不会重建上下文。
+-    if (gpuNext && useVulkan) {
++    if (!Platform.isIOS && gpuNext && useVulkan) {
+       // ★ 先解开 `gpu-context='android'`（pub 版硬写），否则下面那条
+       //   `gpu-api=vulkan` 与它互斥，mpv 会一个上下文都建不出来。
+       //   `auto` 是 mpv 的哨兵值，命中即走"Probing for best GPU context"。
+diff --git a/lib/utils/decode_policy.dart b/lib/utils/decode_policy.dart
+index 2a0b00e..ff98d38 100644
+--- a/lib/utils/decode_policy.dart
++++ b/lib/utils/decode_policy.dart
+@@ -26,6 +26,8 @@
+ ///   把 [kBuildSupportsMediaCodecVulkan] 改成 true 即可恢复直通优先。
+ library;
+ 
++import 'dart:io';
++
+ import 'package:moumou/services/decode_settings.dart';
+ 
+ /// 本构建（内核）是否支持把 MediaCodec 直通帧映射进 Vulkan。
+@@ -56,6 +58,17 @@ String preferredDecodeChain(
+   required bool usesVulkan,
+   bool buildSupportsMediaCodecVulkan = kBuildSupportsMediaCodecVulkan,
+ }) {
++  if (Platform.isIOS) {
++    switch (mode) {
++      case DecodeMode.autoSafe:
++      case DecodeMode.sw:
++        return mode.hwdec;
++      case DecodeMode.hwCopy:
++        return 'videotoolbox-copy,no';
++      case DecodeMode.hwPlus:
++        return 'videotoolbox,videotoolbox-copy,no';
++    }
++  }
+   switch (mode) {
+     case DecodeMode.autoSafe:
+     case DecodeMode.sw:
+diff --git a/lib/utils/playback_history.dart b/lib/utils/playback_history.dart
+index b9001a3..8a4ec3f 100644
+--- a/lib/utils/playback_history.dart
++++ b/lib/utils/playback_history.dart
+@@ -8,10 +8,17 @@ library;
+ 
+ import 'dart:async';
+ 
++import 'package:moumou/models/video_file.dart';
+ import 'package:moumou/services/playback_history_service.dart';
+ import 'package:moumou/services/vault/vault_service.dart';
+ import 'package:moumou/utils/formatters.dart';
+ 
++/// 网络存储视频（WebDAV/SMB/FTP）的稳定逻辑键：跨会话不变，供历史与进度共用。
++String networkHistoryKey(int connectionId, String remotePath) {
++  final norm = remotePath.startsWith('/') ? remotePath : '/$remotePath';
++  return 'net://$connectionId|$norm';
++}
++
+ /// 是否为本机回环代理 URL（网络存储 / B 站的 `127.0.0.1` 流）。
+ ///
+ /// 这类地址只在播放会话内有效，退出即失效，**写入历史也无法重放**，
+@@ -29,7 +36,32 @@ bool isLoopbackProxyUrl(String path) {
+ /// [durationMs] 为已知时长（优先取播放列表 MediaStore 的 `durationMs`，
+ /// open 前就可知）；未知传 0，退出/切集时由
+ /// [backfillPlaybackHistoryDuration] 回填。
+-void recordPlaybackHistory(String path, String title, {int durationMs = 0}) {
++void recordPlaybackHistory(
++  String path,
++  String title, {
++  int durationMs = 0,
++  VideoFile? networkSource,
++}) {
++  if (networkSource != null &&
++      networkSource.connectionId != null &&
++      networkSource.remotePath != null &&
++      networkSource.remotePath!.isNotEmpty) {
++    final key = networkHistoryKey(
++      networkSource.connectionId!,
++      networkSource.remotePath!,
++    );
++    unawaited(
++      PlaybackHistoryService.instance.record(
++        key,
++        title,
++        isUrl: true,
++        durationMs: durationMs,
++        networkConnectionId: networkSource.connectionId,
++        networkRemotePath: networkSource.remotePath,
++      ),
++    );
++    return;
++  }
+   if (path.isEmpty || isLoopbackProxyUrl(path)) return;
+   // 安全文件夹里的视频不进历史：否则「最近播放」直接把藏起来的标题卖了
+   if (VaultService.instance.isVaultPath(path)) return;
+diff --git a/lib/widgets/video_card.dart b/lib/widgets/video_card.dart
+index 9fb241c..e4888d2 100644
+--- a/lib/widgets/video_card.dart
++++ b/lib/widgets/video_card.dart
+@@ -3,6 +3,7 @@ import 'dart:io';
+ import 'package:flutter/material.dart';
+ import 'package:moumou/l10n/app_localizations.dart';
+ import 'package:moumou/models/video_file.dart';
++import 'package:moumou/services/network/network_cover_service.dart';
+ import 'package:moumou/services/playback_progress_service.dart';
+ import 'package:moumou/services/player_controls_settings.dart';
+ import 'package:moumou/services/video_cover_fallback.dart';
+@@ -10,6 +11,7 @@ import 'package:moumou/services/video_info_service.dart';
+ import 'package:moumou/services/view_settings.dart';
+ import 'package:moumou/utils/formatters.dart';
+ import 'package:moumou/utils/media_labels.dart';
++import 'package:moumou/utils/playback_history.dart';
+ import 'package:moumou/utils/watch_state.dart';
+ import 'package:moumou/widgets/file_selection_ui.dart';
+ import 'package:moumou/widgets/wallpaper_surface.dart';
+@@ -86,11 +88,35 @@ class _VideoCardState extends State<VideoCard> {
+   @override
+   void initState() {
+     super.initState();
++    if (widget.video.source == VideoSource.network) {
++      NetworkCoverService.instance.addListener(_onNetworkCoverUpdated);
++    }
+     _loadThumb();
+     if (widget.video.durationMs <= 0) _loadDuration();
+     if (_needMeta) _loadMeta();
+   }
+ 
++  @override
++  void dispose() {
++    if (widget.video.source == VideoSource.network) {
++      NetworkCoverService.instance.removeListener(_onNetworkCoverUpdated);
++    }
++    super.dispose();
++  }
++
++  void _onNetworkCoverUpdated() {
++    final connId = widget.video.connectionId;
++    final remotePath = widget.video.remotePath;
++    if (connId == null || remotePath == null || !mounted) return;
++    final cached = NetworkCoverService.instance.cachedPathSync(
++      connId,
++      remotePath,
++    );
++    if (cached != null && cached != _thumbPath) {
++      setState(() => _thumbPath = cached);
++    }
++  }
++
+   @override
+   void didUpdateWidget(VideoCard oldWidget) {
+     super.didUpdateWidget(oldWidget);
+@@ -107,10 +133,26 @@ class _VideoCardState extends State<VideoCard> {
+   }
+ 
+   Future<void> _loadThumb() async {
+-    // 网络来源视频无本地缩略图，跳过 MediaMetadataRetriever（避免把远程
+-    // 相对路径当本地文件解析）。远端抓帧方案做过又砍掉了：一张封面要
+-    // 8~23MB 流量（见 network_streaming_proxy.dart 的注释），不值。
+-    if (widget.video.source == VideoSource.network) return;
++    if (widget.video.source == VideoSource.network) {
++      final connId = widget.video.connectionId;
++      final remotePath = widget.video.remotePath;
++      if (connId == null || remotePath == null || remotePath.isEmpty) return;
++      final syncPath = NetworkCoverService.instance.cachedPathSync(
++        connId,
++        remotePath,
++      );
++      if (syncPath != null) {
++        if (mounted) setState(() => _thumbPath = syncPath);
++        return;
++      }
++      final cover = await NetworkCoverService.instance.resolveCover(
++        connId,
++        remotePath,
++      );
++      if (!mounted || cover == null) return;
++      setState(() => _thumbPath = cover);
++      return;
++    }
+     final info = await VideoInfoService.get(widget.video.path);
+     if (!mounted) return;
+     if (info.thumbPath != null) {
+@@ -151,9 +193,14 @@ class _VideoCardState extends State<VideoCard> {
+     final scheme = Theme.of(context).colorScheme;
+     final l10n = AppLocalizations.of(context);
+     final fields = widget.fields;
+-    // 同步读取最新进度（列表重建时自动刷新）
++    // 同步读取最新进度（列表重建时自动刷新；网络视频按稳定逻辑键读取）
++    final progressKey = (widget.video.source == VideoSource.network &&
++            widget.video.connectionId != null &&
++            widget.video.remotePath != null)
++        ? networkHistoryKey(widget.video.connectionId!, widget.video.remotePath!)
++        : widget.video.path;
+     final progress =
+-        PlaybackProgressService.instance.getProgress(widget.video.path);
++        PlaybackProgressService.instance.getProgress(progressKey);
+ 
+     // ── 观看状态：未观看 / 观看中 / 已看完（看完置灰）────────
+     final durationMs = _durationMs;

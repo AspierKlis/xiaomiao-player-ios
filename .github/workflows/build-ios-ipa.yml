@@ -1,0 +1,61 @@
+name: Build iOS IPA (Unsigned)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate iOS Xcode project skeleton
+        run: |
+          flutter create --platforms=ios --org com.azxcvn --project-name moumou .
+
+      - name: Apply iOS overlay (AppDelegate, Info.plist, Podfile)
+        run: |
+          cp ios_overlay/Runner/AppDelegate.swift ios/Runner/AppDelegate.swift
+          cp ios_overlay/Runner/Info.plist ios/Runner/Info.plist
+          cp ios_overlay/Podfile ios/Podfile
+          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 14.0;/g' ios/Runner.xcodeproj/project.pbxproj
+
+      - name: Install Dart dependencies, icons & generate l10n
+        run: |
+          flutter pub get
+          dart run flutter_launcher_icons
+          flutter gen-l10n
+
+      - name: Install CocoaPods dependencies
+        run: |
+          cd ios
+          pod install --repo-update
+
+      - name: Build iOS Release (No Codesign)
+        run: |
+          flutter build ios --release --no-codesign
+
+      - name: Package Unsigned IPA
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ipa/Payload/Runner.app
+          cd build/ipa
+          zip -r ../xiaomiao-player-ios-unsigned.ipa Payload
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaomiao-player-ios-unsigned-ipa
+          path: build/xiaomiao-player-ios-unsigned.ipa
+          retention-days: 30

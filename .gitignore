@@ -1,0 +1,75 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+__pycache__/
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# Agent teams related
+.agent-teams/
+
+# Android signing (签名密钥文件，不要提交到仓库)
+android/key.properties
+android/app/*.jks
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which you may wish to be included in version control, so this line
+# is commented out by default.
+#.vscode/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+# 参考项目（第三方源码，不提交）
+/参考项目/
+
+# 杂项文件（个人杂项，不提交）
+/杂项文件/
+/杂项文件/参考项目/
+
+# 弹弹Play 开放弹幕网络密钥（私有，禁止上传 GitHub，工作.md 第 3 点）
+/lib/services/dandan_play_keys.dart
+
+# WorkBuddy 工作目录（AI 助手本地数据：记忆/身份/技能等，不提交）
+/.workbuddy/
+
+# Trae HTML Share Packages（本地缓存的 HTML 分享包，不提交）
+/.trae-html-share-packages/
+
+# AGENTS.md（本地 AI 协作规则，只在本机用，不提交）
+/AGENTS.md
+
+# 本机编译脚本（写死了本机绝对路径：flutter SDK / adb / 项目路径，对他人无用，不提交）
+/tools/
