@@ -29,7 +29,7 @@ jobs:
           cp ios_overlay/Runner/AppDelegate.swift ios/Runner/AppDelegate.swift
           cp ios_overlay/Runner/Info.plist ios/Runner/Info.plist
           cp ios_overlay/Podfile ios/Podfile
-          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 14.0;/g' ios/Runner.xcodeproj/project.pbxproj
+          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 16.0;/g' ios/Runner.xcodeproj/project.pbxproj
 
       - name: Install Dart dependencies, icons & generate l10n
         run: |
