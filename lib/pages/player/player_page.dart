@@ -741,6 +741,7 @@ class _PlayerPageState extends State<PlayerPage>
         final text = message.trim();
         if (text.isEmpty) return;
         debugPrint('[mpv error] $text');
+        NetworkStreamingProxy.appendDiagnosticLog('[mpv stream.error] $text');
         // 音频滤镜（af）建不起来的报错交给 AudioController 兜底处理，并另给
         // 一句看得懂的提示；这里不再弹裸的 mpv 报错（同一件事提示两次且看不懂）
         if (isAudioFilterFailureLog('', text)) return;
@@ -760,6 +761,11 @@ class _PlayerPageState extends State<PlayerPage>
         final level = event.level.toLowerCase();
         if (level == 'error' || level == 'fatal' || level == 'warn') {
           debugPrint('[mpv $level] ${event.prefix}: ${event.text}');
+          if (level == 'error' || level == 'fatal') {
+            NetworkStreamingProxy.appendDiagnosticLog(
+              '[mpv $level] ${event.prefix}: ${event.text}',
+            );
+          }
         }
       }),
     );

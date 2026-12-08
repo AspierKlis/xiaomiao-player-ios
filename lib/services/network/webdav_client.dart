@@ -229,6 +229,7 @@ class WebDavClient implements NetworkClient {
       );
     } on TimeoutException {
       // 黑洞地址 / 半开连接：分级超时到点就报错，不重试到天荒地老。
+      lastDiagnostic = 'PROPFIND $uri (depth=$depth) -> timeout';
       throw const NetworkClientException(NetworkErrorCode.connectTimeout);
     }
     // 响应体：**体积上限 + 超时**——超大目录的 PROPFIND 响应可以到几十 MB，

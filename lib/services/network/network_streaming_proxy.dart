@@ -150,6 +150,7 @@ class NetworkStreamingProxy {
     final headOnly = request.method == 'HEAD';
     final route = _resolveToken(request);
     if (route == null) {
+      appendDiagnosticLog('[resolveToken] 404 uri=${request.uri.path}');
       await _text(response, HttpStatus.notFound, 'Stream not found', headOnly);
       return;
     }
@@ -170,6 +171,7 @@ class NetworkStreamingProxy {
       }
     } catch (e) {
       // 不向响应泄露远端 URL、路径或异常细节；但记录到日志便于排查。
+      appendDiagnosticLog('[handle] method=${request.method} path=${path.value} err=$e');
       debugPrint('[NetProxy] upstream 失败: $e');
       await _text(response, HttpStatus.internalServerError, 'Upstream stream failed', headOnly);
     }
@@ -235,6 +237,7 @@ class NetworkStreamingProxy {
       await response.addStream(_countBytes(entry, stream));
       await response.close();
     } catch (e) {
+      appendDiagnosticLog('[serveFull addStream] path=${path.value} err=$e');
       debugPrint('[NetProxy] 全量流 addStream 中断: $e');
       await response.close();
     }
@@ -289,6 +292,9 @@ class NetworkStreamingProxy {
       await response.addStream(_countBytes(entry, _limitBytes(stream, range.length)));
       await response.close();
     } catch (e) {
+      appendDiagnosticLog(
+        '[serveRange addStream] path=${path.value} range=$rangeHeader err=$e',
+      );
       debugPrint('[NetProxy] 分段流 addStream 中断: $e');
       await response.close();
     }
@@ -316,7 +322,9 @@ class NetworkStreamingProxy {
       final client = await _connectedClient(entry);
       return await client.getFileSize(path.value);
     } catch (e) {
-      debugPrint('[NetProxy] getFileSize 失败: $e');
+      final detail = WebDavClient.lastDiagnostic ?? '$e';
+      appendDiagnosticLog('[getFileSize] path=${path.value} err=$detail');
+      debugPrint('[NetProxy] getFileSize 失败: $detail');
       return -1;
     }
   }
@@ -351,7 +359,7 @@ class NetworkStreamingProxy {
     } catch (e) {
       final detail = WebDavClient.lastDiagnostic ?? '$e';
       lastUpstreamError = detail;
-      _appendDiagnosticLog(
+      appendDiagnosticLog(
         '[openStream] path=${path.value} offset=$offset err=$detail',
       );
       debugPrint('[NetProxy] openStream 失败: $detail');
@@ -359,14 +367,17 @@ class NetworkStreamingProxy {
     }
   }
 
-  static void _appendDiagnosticLog(String line) {
+  static void appendDiagnosticLog(String line) {
     unawaited(() async {
       try {
         final dir = await getApplicationDocumentsDirectory();
         final file = File('${dir.path}/net_proxy_debug.log');
+        final mode = (await file.exists() && await file.length() > 512 * 1024)
+            ? FileMode.write
+            : FileMode.append;
         await file.writeAsString(
           '${DateTime.now().toIso8601String()} $line\n',
-          mode: FileMode.append,
+          mode: mode,
         );
       } catch (_) {}
     }());
