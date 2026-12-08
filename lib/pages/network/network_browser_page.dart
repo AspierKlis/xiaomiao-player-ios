@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:moumou/l10n/app_localizations.dart';
 import 'package:moumou/l10n/error_texts.dart';
@@ -54,12 +55,16 @@ class NetworkBrowserPage extends StatefulWidget {
   /// 目录缓存（默认本页自建一份；测试可注入独立实例避免互相污染）。
   final NetworkDirectoryCache? cache;
 
+  /// iOS 下由上级目录 push 进来时携带的目标路径（null 表示初始根层）。
+  final String? initialPath;
+
   const NetworkBrowserPage({
     super.key,
     required this.connection,
     this.viewSettings,
     this.browse,
     this.cache,
+    this.initialPath,
   });
 
   @override
@@ -74,7 +79,6 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
 
   bool _searching = false;
   final TextEditingController _searchController = TextEditingController();
-  Offset? _edgeSwipeStart;
   String _query = '';
 
   /// 加载会话号：快速连点进目录 / 点返回时，旧请求的响应回来不能再覆盖新列表
@@ -97,9 +101,10 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
     // - FTP/WebDAV：connection.path 是「根路径基前缀」（客户端请求时会再拼一层），
     //   浏览必须从 `/` 开始，才能拼成 connection.path + /xxx。
     final p = widget.connection.path;
-    final initial = widget.connection.protocol == NetworkProtocol.smb
-        ? ((p.isEmpty || p == '/') ? '/' : p)
-        : '/';
+    final initial = widget.initialPath ??
+        (widget.connection.protocol == NetworkProtocol.smb
+            ? ((p.isEmpty || p == '/') ? '/' : p)
+            : '/');
     _stack = [initial];
     _viewSettings.ensureLoaded();
     _netSettings.ensureLoaded();
@@ -168,6 +173,20 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
   }
 
   void _openFolder(NetworkFile folder) {
+    if (Platform.isIOS) {
+      Navigator.of(context).push(
+        CupertinoPageRoute<void>(
+          builder: (_) => NetworkBrowserPage(
+            connection: _connection,
+            viewSettings: _viewSettings,
+            browse: widget.browse,
+            cache: _cache,
+            initialPath: folder.path,
+          ),
+        ),
+      );
+      return;
+    }
     setState(() {
       _stack.add(folder.path);
       _entries = [];
@@ -383,40 +402,18 @@ class _NetworkBrowserPageState extends State<NetworkBrowserPage> {
 
   @override
   Widget build(BuildContext context) {
-    final canPopNative = Platform.isIOS && _stack.length <= 1;
-    Widget scaffold = Scaffold(
-      appBar: _buildAppBar(),
-      body: _buildBody(),
-    );
-    if (Platform.isIOS && _stack.length > 1) {
-      scaffold = Listener(
-        behavior: HitTestBehavior.translucent,
-        onPointerDown: (e) {
-          _edgeSwipeStart = e.position.dx <= 32.0 ? e.position : null;
-        },
-        onPointerUp: (e) {
-          final start = _edgeSwipeStart;
-          _edgeSwipeStart = null;
-          if (start == null) return;
-          final dx = e.position.dx - start.dx;
-          final dy = (e.position.dy - start.dy).abs();
-          if (dx > 60.0 && dy < 48.0) {
-            _popLevel();
-          }
-        },
-        onPointerCancel: (_) => _edgeSwipeStart = null,
-        child: scaffold,
-      );
-    }
     return PopScope(
       // 拦截系统返回键/手势，与左上角返回一致：逐级回上一级目录，
-      // 到根（_stack 只剩一层）时在 iOS 上放行原生侧滑返回。
-      canPop: canPopNative,
+      // iOS 下每层目录都是独立 CupertinoPageRoute，直接放行原生交互式侧滑动画。
+      canPop: Platform.isIOS,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
         _popLevel();
       },
-      child: scaffold,
+      child: Scaffold(
+        appBar: _buildAppBar(),
+        body: _buildBody(),
+      ),
     );
   }
 

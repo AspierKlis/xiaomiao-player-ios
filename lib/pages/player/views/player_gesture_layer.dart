@@ -74,9 +74,6 @@ class PlayerGestureLayer extends StatefulWidget {
   /// 双指手势结束
   final VoidCallback onZoomEnd;
 
-  /// iOS 左边缘右滑返回（仅当从屏幕最左侧滑入时触发，不与水平 seek 冲突）
-  final VoidCallback? onEdgeSwipeBack;
-
   const PlayerGestureLayer({
     super.key,
     required this.child,
@@ -94,7 +91,6 @@ class PlayerGestureLayer extends StatefulWidget {
     required this.onZoomStart,
     required this.onZoomUpdate,
     required this.onZoomEnd,
-    this.onEdgeSwipeBack,
   });
 
   @override
@@ -223,14 +219,8 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
           : _LayerGestureKind.verticalRight;
       widget.onSwipeStart();
     } else if (dx > dy && dx > _kDragSlop) {
-      // iOS 左边缘右滑返回（起点在左侧 32px 内且向右滑）
-      if (Platform.isIOS &&
-          widget.onEdgeSwipeBack != null &&
-          down.dx <= 32.0 &&
-          current.dx - down.dx > _kDragSlop) {
-        _gestureActive = false;
-        _downPosition = null;
-        widget.onEdgeSwipeBack!();
+      // iOS 左侧死区：留给 CupertinoPageRoute 原生侧滑返回，不触发 seek
+      if (Platform.isIOS && down.dx <= 28.0) {
         return;
       }
       // 右侧死区：系统返回手势，不处理

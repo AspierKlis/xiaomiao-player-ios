@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:moumou/services/wallpaper_settings.dart';
@@ -13,6 +16,12 @@ const String playerRouteName = 'player';
 /// 一半 app 界面」）——用户明确要求去掉进出播放的动画，进出瞬间完成，
 /// 播放页与列表页任何时刻不同框。横屏旋转/沉浸式由播放页自管，与路由无关。
 Route<T> playerPageRoute<T>(Widget page) {
+  if (Platform.isIOS) {
+    return CupertinoPageRoute<T>(
+      settings: const RouteSettings(name: playerRouteName),
+      builder: (_) => page,
+    );
+  }
   return PageRouteBuilder<T>(
     settings: const RouteSettings(name: playerRouteName),
     transitionDuration: Duration.zero,

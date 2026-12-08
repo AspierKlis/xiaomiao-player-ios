@@ -2403,9 +2403,15 @@ class _PlayerPortraitPageState extends State<PlayerPortraitPage>
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      canPop: false,
+      canPop: Platform.isIOS,
       onPopInvokedWithResult: (didPop, result) {
-        if (didPop) return;
+        if (didPop) {
+          if (!_popping) {
+            _popping = true;
+            unawaited(_saveProgress(forcePersist: true));
+          }
+          return;
+        }
         // 工作.md 第 4 点：竖屏模式下返回直接退出播放
         _backExit();
       },
@@ -2482,7 +2488,6 @@ class _PlayerPortraitPageState extends State<PlayerPortraitPage>
                     onZoomStart: _onZoomStart,
                     onZoomUpdate: _onZoomUpdate,
                     onZoomEnd: _onZoomEnd,
-                    onEdgeSwipeBack: _backExit,
                     child: const SizedBox.expand(),
                   ),
                 ),

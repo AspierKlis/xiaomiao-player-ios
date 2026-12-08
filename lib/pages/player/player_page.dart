@@ -3632,6 +3632,17 @@ class _PlayerPageState extends State<PlayerPage>
   ///
   /// 播放页退出是瞬时的：不等的话面板会带着退场动画飘到返回后的列表页上方。
   /// 没关掉面板（或设置里关了播放界面动画）时不等，退出保持瞬时。
+  /// iOS 原生侧滑返回已 pop 路由时执行无阻塞清理（不重复 pop）。
+  void _cleanupOnInteractivePop() {
+    if (_exiting) return;
+    _exiting = true;
+    unawaited(PlayerOrientation.restoreAppDefault());
+    unawaited(_player.pause().catchError((_) {}));
+    unawaited(_saveProgress(forcePersist: true));
+    unawaited(_restoreDeviceState());
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+  }
+
   Future<void> _waitOverlayExit(bool hadOverlay) async {
     if (!hadOverlay || !_settings.playerAnimations) return;
     await Future<void>.delayed(const Duration(milliseconds: 300));
@@ -3785,9 +3796,12 @@ class _PlayerPageState extends State<PlayerPage>
     // 拦截系统返回键（手势/三键），与左上角返回按钮走同一路径：
     // 先保存进度、恢复竖屏和系统 UI，再退出，避免横屏闪烁
     return PopScope(
-      canPop: false,
+      canPop: Platform.isIOS,
       onPopInvokedWithResult: (didPop, result) {
-        if (didPop) return;
+        if (didPop) {
+          _cleanupOnInteractivePop();
+          return;
+        }
         _exitPlayer();
       },
       child: Scaffold(
@@ -3862,7 +3876,6 @@ class _PlayerPageState extends State<PlayerPage>
                     onZoomStart: _onZoomStart,
                     onZoomUpdate: _onZoomUpdate,
                     onZoomEnd: _onZoomEnd,
-                    onEdgeSwipeBack: _exitPlayer,
                     child: const SizedBox.expand(),
                   ),
                 ),
