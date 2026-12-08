@@ -113,7 +113,7 @@ Map<String, String> buildMpvTuning({
       // 流式播放开缓存 + 缓冲不足时暂停（避免「播一点卡一下」）。
       'cache': 'yes',
       'cache-pause': 'yes',
-      'cache-pause-wait': '2',
+      'cache-pause-wait': '0.5',
       // media_kit 默认 5s 对弱网过于激进，放宽到 15s。
       'network-timeout': '15',
       'demuxer-max-bytes': '$kOnlineDemuxerMaxBytes',

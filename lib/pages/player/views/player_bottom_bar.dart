@@ -27,6 +27,10 @@ class PlayerBottomBar extends StatelessWidget {
   final double maxMs;
   final ValueChanged<double> onSeekChanged;
   final ValueChanged<double> onSeekEnd;
+  final bool hasPrev;
+  final VoidCallback? onPrev;
+  final bool isPlaying;
+  final VoidCallback? onTogglePlay;
   final bool hasNext;
   final VoidCallback onNext;
   final String timeText;
@@ -75,6 +79,10 @@ class PlayerBottomBar extends StatelessWidget {
     required this.maxMs,
     required this.onSeekChanged,
     required this.onSeekEnd,
+    this.hasPrev = false,
+    this.onPrev,
+    this.isPlaying = false,
+    this.onTogglePlay,
     required this.hasNext,
     required this.onNext,
     required this.timeText,
@@ -157,6 +165,35 @@ class PlayerBottomBar extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(kPlayerLeftInset, 0, 20, 8),
               child: Row(
                 children: [
+                  // 上一集（无上一集时置灰）
+                  PlayerPressable(
+                    onTap: hasPrev ? onPrev : null,
+                    child: Tooltip(
+                      message: '上一集',
+                      child: Padding(
+                        padding: EdgeInsets.all(6 * buttonScale),
+                        child: Icon(
+                          Icons.skip_previous_rounded,
+                          size: 30 * buttonScale,
+                          color: hasPrev ? Colors.white : Colors.white38,
+                        ),
+                      ),
+                    ),
+                  ),
+                  // 播放 / 暂停（同时保留画面正中央的播放/暂停按钮）
+                  PlayerPressable(
+                    onTap: onTogglePlay,
+                    child: Padding(
+                      padding: EdgeInsets.all(6 * buttonScale),
+                      child: Icon(
+                        isPlaying
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        size: 30 * buttonScale,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
                   // 下一集（无兄弟视频时置灰）；48dp 触摸目标与原 IconButton 一致，
                   // 尺寸随「控制栏按钮大小」缩放
                   PlayerPressable(
@@ -164,10 +201,10 @@ class PlayerBottomBar extends StatelessWidget {
                     child: Tooltip(
                       message: l10n.playerNextEpisode,
                       child: Padding(
-                        padding: EdgeInsets.all(8 * buttonScale),
+                        padding: EdgeInsets.all(6 * buttonScale),
                         child: Icon(
                           Icons.skip_next_rounded,
-                          size: 32 * buttonScale,
+                          size: 30 * buttonScale,
                           color: hasNext ? Colors.white : Colors.white38,
                         ),
                       ),

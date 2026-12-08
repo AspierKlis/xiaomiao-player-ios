@@ -206,6 +206,7 @@ class _PlayerPageState extends State<PlayerPage>
   Timer? _hideTimer;
   bool _playing = false;
   bool _buffering = false;
+  bool _wasPlayingBeforeBackground = false;
 
   // ── 播放位置/时长（risk_audit #1）────────────────────────
   // 位置流几十毫秒来一次事件。整页 setState 会重建整棵 Stack（视频层/手势层/
@@ -557,6 +558,16 @@ class _PlayerPageState extends State<PlayerPage>
   /// 是否存在「下一集」：
   /// - B 站番剧在线播放 → 按（排序后的）剧集列表当前集定位后判断；
   /// - 本地/网络文件 → 按 [_playlist] 当前项定位后判断。
+  bool get _hasPrev {
+    if (_biliMedia != null) {
+      return _biliIndex > 0;
+    }
+    final list = _playlist;
+    if (list.isEmpty) return false;
+    final idx = list.indexWhere((v) => v.path == _playlistKey);
+    return idx > 0;
+  }
+
   bool get _hasNext {
     if (_biliMedia != null) {
       final idx = _biliIndex;
@@ -797,7 +808,28 @@ class _PlayerPageState extends State<PlayerPage>
     unawaited(_session.initFromDevice().then((_) {
       if (mounted) setState(() {});
     }));
-    _openAndSetRate();
+    if (Platform.isIOS) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _disposed) return;
+        final anim = ModalRoute.of(context)?.animation;
+        if (anim != null && anim.status != AnimationStatus.completed) {
+          void onStatus(AnimationStatus status) {
+            if (status == AnimationStatus.completed ||
+                status == AnimationStatus.dismissed) {
+              anim.removeStatusListener(onStatus);
+              if (mounted && !_disposed && status == AnimationStatus.completed) {
+                _openAndSetRate();
+              }
+            }
+          }
+          anim.addStatusListener(onStatus);
+        } else {
+          _openAndSetRate();
+        }
+      });
+    } else {
+      _openAndSetRate();
+    }
 
     // 初始方向（工作.md 第 5 点：视频方向设置）：
     // - 跟随手机方向（开关 + 「自动」+ 系统自动旋转）：不指定方向、交还系统，
@@ -1543,11 +1575,30 @@ class _PlayerPageState extends State<PlayerPage>
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
         _hideTimer?.cancel();
+        if (Platform.isIOS && !_audioActive.value && !_exiting) {
+          _wasPlayingBeforeBackground = _playing;
+          if (_playing) {
+            unawaited(_player.pause().catchError((_) {}));
+          }
+        }
         if (mounted && _controlsVisible && !_locked) {
           setState(() => _controlsVisible = false);
           _controlsController.reverse();
         }
       case AppLifecycleState.resumed:
+        if (Platform.isIOS &&
+            _wasPlayingBeforeBackground &&
+            !_audioActive.value &&
+            !_exiting) {
+          _wasPlayingBeforeBackground = false;
+          unawaited(
+            Future<void>.delayed(const Duration(milliseconds: 60), () {
+              if (mounted && !_disposed && !_exiting) {
+                _player.play();
+              }
+            }),
+          );
+        }
         if (mounted && !_locked && !_controlsVisible) {
           setState(() => _controlsVisible = true);
           _controlsController.forward();
@@ -2098,6 +2149,22 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 手动/自动「下一集」：定位播放列表中的下一项后统一切集。
   /// B 站番剧走剧集列表（[_switchToBiliEpisode]），本地/网络走 [_switchToVideo]。
+  Future<void> _playPrev() async {
+    if (_biliMedia != null) {
+      final items = _biliItems;
+      final idx = _biliIndex;
+      if (idx <= 0 || idx >= items.length) return;
+      await _switchToBiliEpisode(items[idx - 1]);
+      return;
+    }
+    final list = _playlist;
+    if (list.isEmpty) return;
+    final key = _playlistKey;
+    final idx = list.indexWhere((v) => v.path == key);
+    if (idx <= 0) return;
+    await _switchToVideo(list[idx - 1]);
+  }
+
   Future<void> _playNext() async {
     if (_biliMedia != null) {
       final items = _biliItems;
@@ -4012,6 +4079,10 @@ class _PlayerPageState extends State<PlayerPage>
                                   _scheduleThumbPrefetch(bucket);
                                   _resetHideTimer();
                                 },
+                                hasPrev: _hasPrev,
+                                onPrev: _playPrev,
+                                isPlaying: _playing,
+                                onTogglePlay: _togglePlay,
                                 hasNext: _hasNext,
                                 onNext: _playNext,
                                 timeText: _timeText,
