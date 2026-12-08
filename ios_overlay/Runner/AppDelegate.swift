@@ -13,7 +13,9 @@ import UniformTypeIdentifiers
   private let networkMonitor = NWPathMonitor()
   private var currentNetworkType: String = "wifi"
   private lazy var volumeView: MPVolumeView = {
-    let v = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 1, height: 1))
+    let v = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+    v.alpha = 0.0001
+    v.isUserInteractionEnabled = false
     v.showsRouteButton = false
     return v
   }()
@@ -27,6 +29,9 @@ import UniformTypeIdentifiers
     UIDevice.current.isBatteryMonitoringEnabled = true
     configureAudioSession(active: true)
     startNetworkMonitor()
+    if let win = window {
+      win.addSubview(volumeView)
+    }
 
     if let controller = window?.rootViewController as? FlutterViewController {
       let channel = FlutterMethodChannel(
@@ -103,17 +108,18 @@ import UniformTypeIdentifiers
       result(nil)
 
     case "getSystemVolume":
-      result(Double(AVAudioSession.sharedInstance().outputVolume))
+      result(Double(AVAudioSession.sharedInstance().outputVolume) * 100.0)
 
     case "setSystemVolume":
       if let value = args["volume"] as? Double {
-        let clamped = Float(max(0.0, min(1.0, value)))
+        let clamped = Float(max(0.0, min(1.0, value / 100.0)))
         DispatchQueue.main.async {
           if self.volumeView.superview == nil, let win = self.window {
             win.addSubview(self.volumeView)
           }
           if let slider = self.volumeView.subviews.first(where: { $0 is UISlider }) as? UISlider {
-            slider.value = clamped
+            slider.setValue(clamped, animated: false)
+            slider.sendActions(for: .touchUpInside)
           }
         }
       }
