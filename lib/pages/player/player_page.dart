@@ -207,6 +207,8 @@ class _PlayerPageState extends State<PlayerPage>
   bool _playing = false;
   bool _buffering = false;
   bool _wasPlayingBeforeBackground = false;
+  bool _recoveringPlayback = false;
+  DateTime? _lastRecoveryAt;
 
   // ── 播放位置/时长（risk_audit #1）────────────────────────
   // 位置流几十毫秒来一次事件。整页 setState 会重建整棵 Stack（视频层/手势层/
@@ -746,6 +748,14 @@ class _PlayerPageState extends State<PlayerPage>
         // 一句看得懂的提示；这里不再弹裸的 mpv 报错（同一件事提示两次且看不懂）
         if (isAudioFilterFailureLog('', text)) return;
         if (!mounted) return;
+        final isRecoverableProxyErr = _path.contains('127.0.0.1') &&
+            (text.contains('127.0.0.1') ||
+                text.contains('Connection refused') ||
+                text.contains('Stream ends prematurely'));
+        if (isRecoverableProxyErr && _canAttemptAutoRecovery()) {
+          unawaited(_recoverIosPlayback(forceReopen: true));
+          return;
+        }
         final upstream = text.contains('127.0.0.1')
             ? NetworkStreamingProxy.instance.lastUpstreamError
             : null;
@@ -760,6 +770,7 @@ class _PlayerPageState extends State<PlayerPage>
       _player.stream.log.listen((event) {
         final level = event.level.toLowerCase();
         if (level == 'error' || level == 'fatal' || level == 'warn') {
+          if (event.text.contains('_setProperty(osc, 1)')) return;
           debugPrint('[mpv $level] ${event.prefix}: ${event.text}');
           if (level == 'error' || level == 'fatal') {
             NetworkStreamingProxy.appendDiagnosticLog(
@@ -1592,18 +1603,23 @@ class _PlayerPageState extends State<PlayerPage>
           _controlsController.reverse();
         }
       case AppLifecycleState.resumed:
-        if (Platform.isIOS &&
-            _wasPlayingBeforeBackground &&
-            !_audioActive.value &&
-            !_exiting) {
+        if (Platform.isIOS && !_audioActive.value && !_exiting) {
+          final shouldResumePlay = _wasPlayingBeforeBackground;
           _wasPlayingBeforeBackground = false;
-          unawaited(
-            Future<void>.delayed(const Duration(milliseconds: 60), () {
-              if (mounted && !_disposed && !_exiting) {
-                _player.play();
-              }
-            }),
-          );
+          if (shouldResumePlay || _path.contains('127.0.0.1')) {
+            unawaited(
+              Future<void>.delayed(const Duration(milliseconds: 80), () {
+                if (mounted && !_disposed && !_exiting) {
+                  unawaited(
+                    _recoverIosPlayback(
+                      forceReopen: false,
+                      autoPlay: shouldResumePlay,
+                    ),
+                  );
+                }
+              }),
+            );
+          }
         }
         if (mounted && !_locked && !_controlsVisible) {
           setState(() => _controlsVisible = true);
@@ -1612,6 +1628,74 @@ class _PlayerPageState extends State<PlayerPage>
         _resetHideTimer();
       default:
         break;
+    }
+  }
+
+  bool _canAttemptAutoRecovery() {
+    if (_recoveringPlayback || _disposed || _exiting) return false;
+    final last = _lastRecoveryAt;
+    if (last != null &&
+        DateTime.now().difference(last) < const Duration(seconds: 10)) {
+      return false;
+    }
+    return true;
+  }
+
+  /// iOS 后台恢复 / 代理断连自愈：
+  /// 1. 探活本地 127.0.0.1 代理端口，若被系统回收则重建并刷新 URL 端口；
+  /// 2. 端口变化或 [forceReopen] 时，按当前进度重新 open（同时重建 VideoToolbox 硬解）；
+  /// 3. 端口未变化时，对当前进度补一次关键帧 seek 刷新 VideoToolbox 会话，避免绿屏/硬解失败。
+  Future<void> _recoverIosPlayback({
+    required bool forceReopen,
+    bool autoPlay = true,
+  }) async {
+    if (_recoveringPlayback || _disposed || _exiting || !mounted) return;
+    _recoveringPlayback = true;
+    _lastRecoveryAt = DateTime.now();
+    try {
+      var needReopen = forceReopen;
+      if (_path.contains('127.0.0.1')) {
+        final refreshed =
+            await NetworkStreamingProxy.instance.refreshUrlIfDead(_path);
+        if (_disposed || _exiting || !mounted) return;
+        if (refreshed != _path) {
+          _path = refreshed;
+          needReopen = true;
+        }
+      }
+      final resumePos = _player.state.position > Duration.zero
+          ? _player.state.position
+          : _positionNotifier.value;
+      if (needReopen) {
+        NetworkStreamingProxy.appendDiagnosticLog(
+          '[ios recover] reopen path=$_path pos=${resumePos.inSeconds}s',
+        );
+        await _applyPlaybackTuning(_path);
+        if (_disposed || _exiting || !mounted) return;
+        await openAndRestore(
+          _player,
+          _path,
+          saved: resumePos > const Duration(seconds: 1) ? resumePos : null,
+          prepare: () async {
+            await _player.setRate(_session.rate);
+            await _applyShaderPipeline();
+          },
+        );
+        if (!autoPlay && mounted && !_disposed && !_exiting) {
+          await _player.pause();
+        }
+      } else if (autoPlay) {
+        if (resumePos > Duration.zero) {
+          await _player.seek(resumePos);
+        }
+        if (mounted && !_disposed && !_exiting) {
+          await _player.play();
+        }
+      }
+    } catch (e) {
+      NetworkStreamingProxy.appendDiagnosticLog('[ios recover error] $e');
+    } finally {
+      _recoveringPlayback = false;
     }
   }
 

@@ -66,7 +66,8 @@ String preferredDecodeChain(
       case DecodeMode.hwCopy:
         return 'videotoolbox-copy,no';
       case DecodeMode.hwPlus:
-        return 'videotoolbox,videotoolbox-copy,no';
+        // 100% VideoToolbox 硬件解码：copy 优先避免直通纹理在 HEVC seek 异常帧时全绿屏
+        return 'videotoolbox-copy,videotoolbox,no';
     }
   }
   switch (mode) {

@@ -112,6 +112,7 @@ Map<String, String> buildMpvTuning({
     tuning.addAll({
       // 流式播放开缓存 + 缓冲不足时暂停（避免「播一点卡一下」）。
       'cache': 'yes',
+      'cache-on-disk': 'no',
       'cache-pause': 'yes',
       'cache-pause-wait': '0.5',
       // media_kit 默认 5s 对弱网过于激进，放宽到 15s。

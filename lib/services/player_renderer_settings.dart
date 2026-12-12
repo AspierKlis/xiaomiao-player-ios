@@ -78,8 +78,9 @@ Future<void> applyPreOpenPlayerProperties(
     final native = player.platform as NativePlayer;
     await native.waitForPlayerInitialization;
 
-    // 帧级精确 seek：所有绝对 seek 都落在目标帧（对齐 mpvRx "seek absolute+exact"）
-    await native.setProperty('hr-seek', 'absolute');
+    // 帧级精确 seek：Android 沿用 absolute；iOS 改为关键帧对齐（no），
+    // 避免 A10X VideoToolbox 在历史进度恢复/大跨度 seek 时缺参考帧输出全绿屏。
+    await native.setProperty('hr-seek', Platform.isIOS ? 'no' : 'absolute');
 
     // GPU 渲染后端：gpu-next + Vulkan 时，解开 pub 版硬写的 OpenGL ES 约束，
     // 并改成「Vulkan 优先、失败回落 OpenGL」的有序偏好（对齐 Kazumi fork）。

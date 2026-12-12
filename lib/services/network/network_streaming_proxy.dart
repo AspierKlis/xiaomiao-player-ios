@@ -124,10 +124,48 @@ class NetworkStreamingProxy {
     return _bindFuture ??= _bindServer();
   }
 
+  /// 探活本地代理端口：iOS 退后台挂起后系统可能回收监听 socket，
+  /// 若端口已死则重建 HttpServer（保留已有 `_entries` token 映射）并返回新端口 URL。
+  Future<String> refreshUrlIfDead(String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.host != '127.0.0.1') return url;
+    final current = _server;
+    if (current != null) {
+      try {
+        final probe = await Socket.connect(
+          InternetAddress.loopbackIPv4,
+          current.port,
+          timeout: const Duration(milliseconds: 300),
+        );
+        probe.destroy();
+        if (uri.port == current.port) return url;
+        return uri.replace(port: current.port).toString();
+      } catch (_) {
+        appendDiagnosticLog('[proxy probe] port=${current.port} dead, rebinding');
+        _server = null;
+        unawaited(current.close(force: true).catchError((_) {}));
+      }
+    }
+    final fresh = await _ensureServer();
+    appendDiagnosticLog('[proxy rebind] oldPort=${uri.port} newPort=${fresh.port}');
+    return uri.replace(port: fresh.port).toString();
+  }
+
   Future<HttpServer> _bindServer() async {
     try {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      server.listen(_handle);
+      server.listen(
+        _handle,
+        onError: (Object e) {
+          appendDiagnosticLog('[proxy server error] $e');
+          if (identical(_server, server)) _server = null;
+        },
+        onDone: () {
+          appendDiagnosticLog('[proxy server done] port=${server.port}');
+          if (identical(_server, server)) _server = null;
+        },
+        cancelOnError: false,
+      );
       _server = server;
       return server;
     } finally {
@@ -221,8 +259,8 @@ class NetworkStreamingProxy {
       return;
     }
 
-    final stream = await _openOrNull(entry, path, 0);
-    if (stream == null) {
+    final initialStream = await _openOrNull(entry, path, 0);
+    if (initialStream == null) {
       await _text(response, HttpStatus.serviceUnavailable, 'Upstream stream failed', false);
       return;
     }
@@ -233,14 +271,15 @@ class NetworkStreamingProxy {
     if (size >= 0) {
       response.contentLength = size;
     }
-    try {
-      await response.addStream(_countBytes(entry, stream));
-      await response.close();
-    } catch (e) {
-      appendDiagnosticLog('[serveFull addStream] path=${path.value} err=$e');
-      debugPrint('[NetProxy] 全量流 addStream 中断: $e');
-      await response.close();
-    }
+    await _pipeWithResume(
+      response: response,
+      entry: entry,
+      path: path,
+      startOffset: 0,
+      targetLength: size >= 0 ? size : null,
+      initialStream: initialStream,
+      tag: 'serveFull',
+    );
   }
 
   /// 分段响应（`Range: bytes=X-Y` / `bytes=X-` / `bytes=-N`）。
@@ -272,31 +311,163 @@ class NetworkStreamingProxy {
     }
 
     final mime = _mimeTypeFor(entry, path);
+    if (headOnly) {
+      response.statusCode = HttpStatus.partialContent;
+      response.headers.set('Accept-Ranges', 'bytes');
+      response.headers.set('Content-Range', 'bytes ${range.start}-${range.endInclusive}/$size');
+      response.contentLength = range.length;
+      response.headers.contentType = _contentType(mime);
+      await response.close();
+      return;
+    }
+
+    // 先确认上游流打开成功再写 206 头，避免失败后 503 与已写头冲突。
+    final initialStream = await _openOrNull(entry, path, range.start);
+    if (initialStream == null) {
+      await _text(response, HttpStatus.serviceUnavailable, 'Upstream stream failed', false);
+      return;
+    }
+
     response.statusCode = HttpStatus.partialContent;
     response.headers.set('Accept-Ranges', 'bytes');
     response.headers.set('Content-Range', 'bytes ${range.start}-${range.endInclusive}/$size');
     response.contentLength = range.length;
     response.headers.contentType = _contentType(mime);
 
-    if (headOnly) {
-      await response.close();
-      return;
-    }
+    await _pipeWithResume(
+      response: response,
+      entry: entry,
+      path: path,
+      startOffset: range.start,
+      targetLength: range.length,
+      initialStream: initialStream,
+      tag: 'serveRange($rangeHeader)',
+    );
+  }
 
-    final stream = await _openOrNull(entry, path, range.start);
-    if (stream == null) {
-      await _text(response, HttpStatus.serviceUnavailable, 'Upstream stream failed', false);
-      return;
-    }
+  /// 透明断点续传转发：上游 WebDAV 中途断连 / 提前 EOF / 15s 无数据超时时，
+  /// 按 `startOffset + sent` 自动重发 Range 续传，对 mpv 呈现为连续不断的本地流。
+  Future<void> _pipeWithResume({
+    required HttpResponse response,
+    required _StreamEntry entry,
+    required NetworkPath path,
+    required int startOffset,
+    required int? targetLength,
+    required Stream<List<int>> initialStream,
+    required String tag,
+  }) async {
+    const maxConsecutiveRetries = 5;
+    const chunkIdleTimeout = Duration(seconds: 15);
+
+    var clientClosed = false;
+    unawaited(response.done.then((_) {
+      clientClosed = true;
+    }).catchError((_) {
+      clientClosed = true;
+    }));
+
+    var sent = 0;
+    var consecutiveFailures = 0;
+    Stream<List<int>>? currentStream = initialStream;
+
     try {
-      await response.addStream(_countBytes(entry, _limitBytes(stream, range.length)));
-      await response.close();
-    } catch (e) {
-      appendDiagnosticLog(
-        '[serveRange addStream] path=${path.value} range=$rangeHeader err=$e',
-      );
-      debugPrint('[NetProxy] 分段流 addStream 中断: $e');
-      await response.close();
+      while (!clientClosed) {
+        if (targetLength != null && sent >= targetLength) break;
+
+        if (currentStream == null) {
+          final nextOffset = startOffset + sent;
+          currentStream = await _openOrNull(entry, path, nextOffset);
+          if (currentStream == null) {
+            consecutiveFailures++;
+            if (consecutiveFailures > maxConsecutiveRetries || clientClosed) {
+              appendDiagnosticLog(
+                '[$tag resume-abort] path=${path.value} offset=$nextOffset failures=$consecutiveFailures',
+              );
+              break;
+            }
+            await Future<void>.delayed(
+              Duration(milliseconds: 250 * consecutiveFailures),
+            );
+            continue;
+          }
+        }
+
+        var gotDataThisAttempt = false;
+        var streamError = false;
+        try {
+          final timed = currentStream.timeout(chunkIdleTimeout);
+          await for (final chunk in timed) {
+            if (clientClosed) break;
+            if (chunk.isEmpty) continue;
+
+            List<int> toWrite = chunk;
+            if (targetLength != null) {
+              final remaining = targetLength - sent;
+              if (remaining <= 0) break;
+              if (chunk.length > remaining) {
+                toWrite = chunk.sublist(0, remaining);
+              }
+            }
+
+            try {
+              response.add(toWrite);
+            } catch (_) {
+              clientClosed = true;
+              break;
+            }
+            sent += toWrite.length;
+            entry.downloadedBytes += toWrite.length;
+            entry._moments.add(
+              _ByteMoment(DateTime.now().millisecondsSinceEpoch, toWrite.length),
+            );
+            gotDataThisAttempt = true;
+            consecutiveFailures = 0;
+
+            if (targetLength != null && sent >= targetLength) break;
+          }
+        } catch (e) {
+          streamError = true;
+          if (!clientClosed) {
+            appendDiagnosticLog(
+              '[$tag upstream-err] path=${path.value} offset=${startOffset + sent} err=$e',
+            );
+          }
+        } finally {
+          currentStream = null;
+        }
+
+        if (clientClosed) break;
+        if (targetLength == null) {
+          // 未知总长：无异常即为正常 EOF
+          if (!streamError) break;
+        } else if (sent >= targetLength) {
+          break;
+        }
+
+        // 走到这里说明上游提前 EOF 或断连/超时，而下游 mpv 仍在等剩余字节
+        if (!gotDataThisAttempt) {
+          consecutiveFailures++;
+        } else {
+          consecutiveFailures = 1;
+        }
+        if (consecutiveFailures > maxConsecutiveRetries) {
+          appendDiagnosticLog(
+            '[$tag resume-exhausted] path=${path.value} sent=$sent target=$targetLength',
+          );
+          break;
+        }
+        await _dropClient(entry);
+        appendDiagnosticLog(
+          '[$tag resume] path=${path.value} nextOffset=${startOffset + sent} attempt=$consecutiveFailures',
+        );
+        await Future<void>.delayed(
+          Duration(milliseconds: 200 * consecutiveFailures),
+        );
+      }
+    } finally {
+      try {
+        await response.close();
+      } catch (_) {}
     }
   }
 
@@ -439,40 +610,6 @@ class NetworkStreamingProxy {
         // 忽略断开异常。
       }
     }
-  }
-
-  /// 记录每一笔回写给 mpv 的字节及其毫秒时间戳（累计字节 + 滑动窗口，供网速计算）。
-  static Stream<List<int>> _countBytes(_StreamEntry entry, Stream<List<int>> source) {
-    return source.map((chunk) {
-      entry.downloadedBytes += chunk.length;
-      entry._moments.add(
-        _ByteMoment(DateTime.now().millisecondsSinceEpoch, chunk.length),
-      );
-      return chunk;
-    });
-  }
-
-  static Stream<List<int>> _limitBytes(Stream<List<int>> source, int bytes) {
-    var remaining = bytes;
-    return source.transform(
-      StreamTransformer<List<int>, List<int>>.fromHandlers(
-        handleData: (data, sink) {
-          if (remaining <= 0) {
-            sink.close();
-            return;
-          }
-          if (data.length <= remaining) {
-            remaining -= data.length;
-            sink.add(data);
-          } else {
-            sink.add(data.sublist(0, remaining));
-            remaining = 0;
-            sink.close();
-          }
-        },
-        handleDone: (sink) => sink.close(),
-      ),
-    );
   }
 
   static Future<void> _text(
